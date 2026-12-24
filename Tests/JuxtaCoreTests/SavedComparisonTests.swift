@@ -18,6 +18,15 @@ final class SavedComparisonTests: XCTestCase {
         try SavedComparison(data: saved.encode())
     }
 
+    func testSavedTextKeepsPastedLines() {
+        XCTAssertEqual(TextDocument(text: "a\nb\n", name: "p").savedText, "a\nb\n")
+        XCTAssertEqual(TextDocument(text: "a\r\nb", name: "p").savedText, "a\nb\n")
+        for text in ["a", "a\n\n", "\n", "  a\t\n\nb"] {
+            let document = TextDocument(text: text, name: "p")
+            XCTAssertEqual(TextDocument(text: document.savedText, name: "p").lines, document.lines, text.debugDescription)
+        }
+    }
+
     func testFixturePairsRoundTrip() throws {
         let dirs = try FileManager.default.contentsOfDirectory(at: Fixtures.pairs, includingPropertiesForKeys: nil)
         var checked = 0

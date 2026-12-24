@@ -102,6 +102,10 @@ public struct TextDocument: Sendable {
         self.init(data: Data(text.utf8), name: name, url: nil)
     }
 
+    /// The lines as text to save, for pasted text, which has no file bytes. Each line gets
+    /// its own "\n" so a trailing empty line survives.
+    public var savedText: String { lines.map { $0 + "\n" }.joined() }
+
     public static func load(from url: URL) throws -> TextDocument {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         return try TextDocument(fileData: data, name: url.lastPathComponent, url: url)

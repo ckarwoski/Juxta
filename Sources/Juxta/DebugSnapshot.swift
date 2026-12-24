@@ -14,6 +14,10 @@ import JuxtaCore
 /// and pastes on the left while it is still loading, then closes the old window, and
 /// prints which sides the next paste could fill; `selectFiller` selects the left pane's
 /// first filler rows, and `loadBinary` loads a file on the right that can't be opened;
+/// `pasteLeft` and `pasteRight` paste a line of text, `newWindow` opens an empty window in front,
+/// `close` and `quit` do what ⌘W and ⌘Q do, and `button1` to `button3` press that button of the
+/// alert showing, or Save in a save panel (into $TMPDIR); after each of these it prints the
+/// windows, whether they're marked edited, and the alert;
 /// `exportHTML` exports the page to $TMPDIR as File › Export as HTML… does (JUXTA_EXPORT_ALL=1
 /// for all lines, else 3 lines of context; JUXTA_EXPORT_PATHS=1 includes file paths);
 /// `JUXTA_HC=1` uses the Increase Contrast appearance (with JUXTA_DARK, the dark one);
@@ -80,6 +84,14 @@ enum DebugSnapshot {
         case "loadBinary": loadBinary(controller)
         case "saveReopen": saveReopen(controller)
         case "reopenPaste": reopenPaste(controller)
+        case "pasteLeft": controller.paste("Pasted on the left\n", into: .left)
+        case "pasteRight": controller.paste("Pasted on the right\n", into: .right)
+        case "newWindow": (NSApp.delegate as? AppDelegate)?.newComparison(nil)
+        // On the run loop, since an alert run inside a main queue block would hold up the
+        // queue, and with it the next step.
+        case "close": RunLoop.main.perform { window.performClose(nil) }
+        case "quit": RunLoop.main.perform { NSApp.terminate(nil) }
+        case "button1", "button2", "button3": press(Int(action.suffix(1))! - 1)
         case "exportHTML":
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("Juxta export.html")
             let all = ProcessInfo.processInfo.environment["JUXTA_EXPORT_ALL"] != nil
@@ -91,7 +103,7 @@ enum DebugSnapshot {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             // saveReopen replaced the window; the later steps use the new one.
-            let window = NSApp.windows.first { $0.isVisible && $0.windowController is CompareWindowController } ?? window
+            let window = NSApp.orderedWindows.first { $0.isVisible && $0.windowController is CompareWindowController } ?? window
             let controller = window.windowController as? CompareWindowController ?? controller
             print("step \(n) \(action) title:", window.title, "subtitle:", window.subtitle)
             if dumpsAccessibility {
@@ -104,9 +116,59 @@ enum DebugSnapshot {
                           pane.validateMenuItem(copyItem) ? "" : "(Copy is disabled)")
                 }
             }
+            if closingActions.contains(action) { printClosing() }
             capture(window, "\(prefix)-\(n).png")
             step(n + 1, of: steps, controller, window, prefix)
         }
+    }
+
+    private static let closingActions: Set = ["pasteLeft", "pasteRight", "newWindow", "close", "quit",
+                                              "button1", "button2", "button3"]
+
+    /// The alert or panel waiting for an answer: a sheet, or the app's modal alert.
+    private static var question: NSWindow? {
+        NSApp.modalWindow ?? NSApp.windows.first { $0.isVisible && $0.attachedSheet != nil }?.attachedSheet
+    }
+
+    private static func buttons(in view: NSView?) -> [NSButton] {
+        guard let view else { return [] }
+        return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
+    }
+
+    private static let alertTitles = ["Save Pasted Text…", "Review…", "Close", "Quit Anyway", "Cancel"]
+
+    /// The alert's buttons in the order they were added.
+    private static func alertButtons(_ window: NSWindow) -> [NSButton] {
+        let all = buttons(in: window.contentView)
+        return alertTitles.compactMap { title in all.first { $0.title == title } }
+    }
+
+    private static func press(_ index: Int) {
+        guard let question else { return print("press: no alert") }
+        if let panel = question as? NSSavePanel {
+            // Setting the panel's folder once it's showing does nothing, and it opens in the
+            // last one used, so the save itself is sent to $TMPDIR.
+            CompareWindowController.debugSaveDirectory = FileManager.default.temporaryDirectory
+            print("press: saving", panel.nameFieldStringValue, "to $TMPDIR")
+            // The panel's own Save button is in another process.
+            panel.sheetParent?.endSheet(panel, returnCode: .OK)
+            return
+        }
+        let buttons = alertButtons(question)
+        guard buttons.indices.contains(index) else { return print("press: no button \(index + 1)") }
+        print("press:", buttons[index].title)
+        RunLoop.main.perform(inModes: [.common]) { buttons[index].performClick(nil) }
+    }
+
+    private static func printClosing() {
+        let windows = NSApp.windows.filter { $0.isVisible && $0.windowController is CompareWindowController }
+        print("  windows:", windows.map { "\($0.title)\($0.isDocumentEdited ? " (edited)" : "")" })
+        guard let question else { return print("  no alert") }
+        guard !(question is NSSavePanel) else { return print("  save panel") }
+        func texts(_ view: NSView) -> [String] {
+            ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(texts)
+        }
+        print("  alert:", question.contentView.map(texts) ?? [], alertButtons(question).map(\.title))
     }
 
     /// In the change navigated to (or the first), characters from the first row to two

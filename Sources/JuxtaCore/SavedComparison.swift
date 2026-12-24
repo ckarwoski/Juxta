@@ -60,9 +60,7 @@ public struct SavedComparison: Sendable {
                     self.init(name: document.name, source: .pasted, bytes: match.bytes, sha256: match.sha256)
                     return
                 }
-                // Each line gets its own "\n" so a trailing empty line survives.
-                let text = document.lines.map { $0 + "\n" }.joined()
-                self.init(name: document.name, source: .pasted, bytes: Data(text.utf8))
+                self.init(name: document.name, source: .pasted, bytes: Data(document.savedText.utf8))
                 return
             }
             // A document with a url was loaded from disk since, so it's read again instead.
