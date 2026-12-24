@@ -147,8 +147,10 @@ enum DebugSnapshot {
         guard let question else { return print("press: no alert") }
         if let panel = question as? NSSavePanel {
             panel.directoryURL = FileManager.default.temporaryDirectory
-            print("press: saving", panel.nameFieldStringValue)
-            return panel.ok(nil)
+            print("press: saving", panel.nameFieldStringValue, "to", panel.url?.path ?? "no url")
+            // The panel's own Save button is in another process.
+            panel.sheetParent?.endSheet(panel, returnCode: .OK)
+            return
         }
         let buttons = alertButtons(question)
         guard buttons.indices.contains(index) else { return print("press: no button \(index + 1)") }

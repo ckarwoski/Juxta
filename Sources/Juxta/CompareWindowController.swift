@@ -1371,6 +1371,8 @@ private final class SaveFields: NSObject, NSTextFieldDelegate {
         view = container
         super.init()
         for field in fields { field.delegate = self }
+        // A new panel can start out as "Untitled", which nobody typed.
+        suggested = panel.nameFieldStringValue
         suggestName()
     }
 
