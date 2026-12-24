@@ -103,7 +103,7 @@ public enum Invisibles {
 
     public static func isUnusualSpace(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0xA0, 0x2000...0x200A, 0x202F, 0x3000: return true
+        case 0xA0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000: return true
         default: return false
         }
     }

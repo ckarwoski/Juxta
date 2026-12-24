@@ -160,7 +160,10 @@ public enum Comparator {
         let a = Array(left.utf16), b = Array(right.utf16)
         if a.isEmpty || b.isEmpty { return nil }
         let timersA = timers(in: left, options), timersB = timers(in: right, options)
-        let ta = tokens(a, timers: timersA), tb = tokens(b, timers: timersB)
+        // Ignoring whitespace, everything `normalize` collapses is a space.
+        let spacesA = options.ignoreWhitespace ? whitespace(in: left) : a.map(isSpace)
+        let spacesB = options.ignoreWhitespace ? whitespace(in: right) : b.map(isSpace)
+        let ta = tokens(a, spaces: spacesA, timers: timersA), tb = tokens(b, spaces: spacesB, timers: timersB)
         var litA = [Bool](repeating: true, count: ta.count)
         var litB = [Bool](repeating: true, count: tb.count)
         func key(_ units: [UInt16], _ token: Token) -> ArraySlice<UInt16> {
@@ -227,6 +230,17 @@ public enum Comparator {
         u == 0x20 || u == 0x09 || (u >= 0xA0 && Invisibles.isUnusualSpace(Unicode.Scalar(u) ?? "a"))
     }
 
+    /// Which UTF-16 units of a line `normalize` takes for whitespace. By character, as it
+    /// splits: that includes form feeds and line separators, which `isSpace` doesn't.
+    private static func whitespace(in line: String) -> [Bool] {
+        var result: [Bool] = []
+        result.reserveCapacity(line.utf16.count)
+        for character in line {
+            result.append(contentsOf: repeatElement(character.isWhitespace, count: character.utf16.count))
+        }
+        return result
+    }
+
     private static func isPunctuation(_ u: UInt16) -> Bool {
         switch u {
         case 0x2E, 0x2F, 0x3A, 0x2C, 0x2D, 0x5B, 0x5D, 0x28, 0x29: return true  // . / : , - [ ] ( )
@@ -249,8 +263,9 @@ public enum Comparator {
     }
 
     /// Words and whitespace runs, with each punctuation or invisible character a token of
-    /// its own, and each of `timers` (sorted UTF-16 ranges) a single word.
-    private static func tokens(_ units: [UInt16], timers: [Range<Int>] = []) -> [Token] {
+    /// its own, and each of `timers` (sorted UTF-16 ranges) a single word. `spaces` says
+    /// which units are whitespace.
+    private static func tokens(_ units: [UInt16], spaces: [Bool], timers: [Range<Int>]) -> [Token] {
         var list: [Token] = []
         var k = 0, next = 0
         while k < units.count {
@@ -262,8 +277,8 @@ public enum Comparator {
             } else if isPunctuation(units[k]) {
                 k += 1
                 list.append(Token(range: start..<k, isWord: false, isSpace: false, punctuation: units[start]))
-            } else if isSpace(units[k]) {
-                while k < units.count && isSpace(units[k]) { k += 1 }
+            } else if spaces[k] {
+                while k < units.count && spaces[k] { k += 1 }
                 list.append(Token(range: start..<k, isWord: false, isSpace: true))
             } else if isInvisible(units[k]) {
                 k += 1
@@ -272,7 +287,7 @@ public enum Comparator {
                 // Timers start at a digit or the `n` of `never`, so only a word can run into one.
                 let stop = next < timers.count ? timers[next].lowerBound : units.count
                 while k < units.count && k != stop
-                        && !isSpace(units[k]) && !isPunctuation(units[k]) && !isInvisible(units[k]) {
+                        && !spaces[k] && !isPunctuation(units[k]) && !isInvisible(units[k]) {
                     k += 1
                 }
                 list.append(Token(range: start..<k, isWord: true, isSpace: false))
@@ -447,11 +462,14 @@ public enum Comparator {
         /// Some region was left unpaired, or only partly paired, for lack of budget.
         var cutShort = false
 
+        var isCancelled: Bool { cancellation?.isCancelled == true }
+
+        /// Not true just because `cutShort` is: one region too big to pair says nothing
+        /// about the time left for the others.
         mutating func expired() -> Bool {
-            if DispatchTime.now().uptimeNanoseconds > deadline || cancellation?.isCancelled == true {
-                cutShort = true
-            }
-            return cutShort
+            guard DispatchTime.now().uptimeNanoseconds > deadline || isCancelled else { return false }
+            cutShort = true
+            return true
         }
     }
 
@@ -489,6 +507,9 @@ public enum Comparator {
     private static let exactPairingLimit = 40_000
     /// Most line pairs the banded alignment of one gap may compare (about 5 bytes each).
     private static let pairingCellLimit = 4_000_000
+    /// The band is never narrower than 32 columns, so a very long gap can go over
+    /// `pairingCellLimit`; one that would go over this (about 160 MB) isn't paired.
+    private static let pairingMemoryLimit = 32_000_000
     /// Regions with more text than this (both sides, in UTF-8) aren't paired: bigrams
     /// take 4 bytes per character, and comparing long lines is slow.
     private static let pairingByteLimit = 16 << 20
@@ -523,17 +544,18 @@ public enum Comparator {
         _ options: DiffOptions, _ budget: inout PairingBudget
     ) -> [(Int, Int)] {
         if a.isEmpty || b.isEmpty { return [] }
+        let bytes = left[a].reduce(0) { $0 + $1.utf8.count } + right[b].reduce(0) { $0 + $1.utf8.count }
+        if bytes > pairingByteLimit || budget.isCancelled {
+            budget.cutShort = true
+            return []
+        }
         // The common case (one line edited) is cheap, so it's paired even past the
         // deadline, without the DP's setup.
         if a.count == 1 && b.count == 1 {
             let s = similarity(signature(left[a.lowerBound], options), signature(right[b.lowerBound], options))
             return s > 0 ? [(a.lowerBound, b.lowerBound)] : []
         }
-        let bytes = left[a].reduce(0) { $0 + $1.utf8.count } + right[b].reduce(0) { $0 + $1.utf8.count }
-        if bytes > pairingByteLimit || budget.expired() {
-            budget.cutShort = true
-            return []
-        }
+        if budget.expired() { return [] }
         let sigA = a.map { signature(left[$0], options) }
         let sigB = b.map { signature(right[$0], options) }
         let anchors = a.count * b.count <= exactPairingLimit
@@ -617,6 +639,10 @@ public enum Comparator {
         // whose keys repeat) plus some drift, within pairingCellLimit.
         let reach = n * m <= exactPairingLimit ? m
             : max(16, min(max(abs(n - m) + 16, exactPairingLimit / n), pairingCellLimit / (2 * n)))
+        if n * min(m, 2 * reach + 1) > pairingMemoryLimit {
+            budget.cutShort = true
+            return []
+        }
         // Row i (1...n) holds columns lo[i]...hi[i] around the diagonal. Both bounds
         // never decrease, and the last row ends at m.
         var lo = [Int](repeating: 0, count: n + 1), hi = lo

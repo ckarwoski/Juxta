@@ -574,10 +574,16 @@ final class DiffPaneView: NSView, NSMenuItemValidation {
     }
 
     @objc func copy(_ sender: Any?) {
-        guard let selection, !selection.isEmpty, let document = presentation.document(side) else { return }
+        // Selected filler rows have nothing to copy, so the clipboard keeps what it has.
+        guard canCopy, let selection, let document = presentation.document(side) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(selection.text(in: presentation.result, on: sideKey, lines: document.lines),
                                        forType: .string)
+    }
+
+    private var canCopy: Bool {
+        guard let selection, let document = presentation.document(side) else { return false }
+        return selection.hasText(in: presentation.result, on: sideKey, lines: document.lines)
     }
 
     override func selectAll(_ sender: Any?) {
@@ -587,7 +593,7 @@ final class DiffPaneView: NSView, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(copy(_:)): return selection?.isEmpty == false
+        case #selector(copy(_:)): return canCopy
         case #selector(selectAll(_:)): return presentation.document(side) != nil
         default: return true
         }
