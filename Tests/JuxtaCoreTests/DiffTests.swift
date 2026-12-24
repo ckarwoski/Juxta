@@ -411,6 +411,69 @@ final class DiffTests: XCTestCase {
         }
     }
 
+    /// Ignoring timers as well never makes lines differ that whitespace or case had made equal.
+    func testIgnoreTimersNeverAddsDifferences() {
+        let whitespace = DiffOptions(ignoreWhitespace: true), ignoreCase = DiffOptions(ignoreCase: true)
+        for (a, b, options) in [("Last input never", "Last input  never", whitespace),
+                                ("Last input never", "Last input\u{A0}never", whitespace),
+                                ("up 2 weeks, 3 days", "up 2  weeks,\t3 days", whitespace),
+                                ("age 1w2d", "age 1W2D", ignoreCase),
+                                ("Last input never", "Last Input Never", ignoreCase)] {
+            var timers = options
+            timers.ignoreTimers = true
+            XCTAssertTrue(Comparator.compare([a], [b], options: options).isIdentical, b)
+            XCTAssertTrue(Comparator.compare([a], [b], options: timers).isIdentical, b)
+            XCTAssertNil(Comparator.inlineChanges(a, b, options: timers), b)
+        }
+
+        // Lines built from the same pieces, spaced and cased differently.
+        let pieces = ["Last", "input", "output", "never", "00:12:44", "1w2d", "5d", "3:04:11", "2", "weeks,", "3",
+                      "days", "x", "é", "İ", "📍"]
+        let spaces = [" ", "  ", "\t", "\u{A0}", " \u{2009}"]
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<5_000 {
+            let words = (0..<Int.random(in: 1...8, using: &rng)).map { _ in pieces.randomElement(using: &rng)! }
+            for base in [whitespace, ignoreCase, DiffOptions(ignoreWhitespace: true, ignoreCase: true)] {
+                func variant() -> String {
+                    words.map { word in
+                        (base.ignoreWhitespace ? spaces.randomElement(using: &rng)! : " ")
+                            + (base.ignoreCase && Bool.random(using: &rng) ? word.uppercased() : word)
+                    }.joined()
+                }
+                let (a, b) = (variant(), variant())
+                guard Comparator.compare([a], [b], options: base).isIdentical else { continue }
+                var timers = base
+                timers.ignoreTimers = true
+                XCTAssertTrue(Comparator.compare([a], [b], options: timers).isIdentical, "\(a) | \(b)")
+                XCTAssertNil(Comparator.inlineChanges(a, b, options: timers), "\(a) | \(b)")
+            }
+        }
+    }
+
+    /// Timers found once whitespace and case are ignored are highlighted, or not, where
+    /// they are in the line itself.
+    func testTimerHighlightsWithOtherOptions() {
+        let all = DiffOptions(ignoreWhitespace: true, ignoreCase: true, ignoreTimers: true)
+        XCTAssertEqual(lit("  Last  input  never, MTU 1500", "Last input 00:00:05, mtu 9000", options: all)?.left,
+                       ["1500"])
+        XCTAssertEqual(lit("İ 📍  age  1W2D state  up", "İ 📍 age 3d04h state down", options: all)?.left, ["up"])
+        // Against something else, a timer is highlighted whole, with its own spacing.
+        XCTAssertEqual(lit("r1 router uptime is 2  WEEKS,  3 days now", "r1 router uptime is unknown now",
+                           options: all)?.left, ["2  WEEKS,  3 days"])
+    }
+
+    /// A U+FEFF after a UTF-16 byte order mark is text; only the mark itself is dropped.
+    func testUTF16KeepsLiteralFEFF() throws {
+        let little = try TextDocument(fileData: Data([0xFF, 0xFE, 0xFF, 0xFE, 0x61, 0, 0x0A, 0]), name: "le")
+        XCTAssertEqual(little.lines.map { Array($0.utf16) }, [[0xFEFF, 0x61]])
+        XCTAssertEqual(little.format?.hasBOM, true)
+        let big = try TextDocument(fileData: Data([0xFE, 0xFF, 0xFE, 0xFF, 0, 0x61, 0, 0x0A]), name: "be")
+        XCTAssertEqual(big.lines.map { Array($0.utf16) }, [[0xFEFF, 0x61]])
+        let plain = try TextDocument(fileData: Data([0xFF, 0xFE, 0x61, 0, 0x0A, 0]), name: "plain")
+        XCTAssertEqual(plain.lines.map { Array($0.utf16) }, [[0x61]])
+        XCTAssertEqual(Comparator.compare(little.lines, plain.lines).hunks.count, 1)
+    }
+
     func testLineSplitting() {
         let doc = TextDocument(text: "\u{FEFF}a\r\nb\n\nc", name: "t")
         XCTAssertEqual(doc.lines, ["a", "b", "", "c"])
@@ -430,6 +493,10 @@ final class DiffTests: XCTestCase {
         XCTAssertEqual(try format([])?.endsWithNewline, true)
         XCTAssertEqual(try format([0xEF, 0xBB, 0xBF, 0x61])?.hasBOM, true)
         XCTAssertEqual(try format([0x61, 0xE9, 0x0A])?.encoding, .windowsLatin1)
+        // A byte order mark says the file is UTF-8, even if every other byte above ASCII is invalid.
+        let marked = try format([0xEF, 0xBB, 0xBF, 0x63, 0x61, 0x66, 0xE9, 0x0A])
+        XCTAssertEqual(marked?.encoding, .invalidUTF8)
+        XCTAssertEqual(marked?.hasBOM, true)
         // One line without a line break has no line endings to disagree about.
         let single = try XCTUnwrap(format(Array("a".utf8)))
         XCTAssertEqual(single.differences(from: try XCTUnwrap(format(Array("a\r\n".utf8)))), [.finalNewline])

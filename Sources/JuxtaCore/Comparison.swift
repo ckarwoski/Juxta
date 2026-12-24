@@ -159,8 +159,7 @@ public enum Comparator {
     ) -> InlineChanges? {
         let a = Array(left.utf16), b = Array(right.utf16)
         if a.isEmpty || b.isEmpty { return nil }
-        let timersA = options.ignoreTimers ? Timers.ranges(in: a) : []
-        let timersB = options.ignoreTimers ? Timers.ranges(in: b) : []
+        let timersA = timers(in: left, options), timersB = timers(in: right, options)
         let ta = tokens(a, timers: timersA), tb = tokens(b, timers: timersB)
         var litA = [Bool](repeating: true, count: ta.count)
         var litB = [Bool](repeating: true, count: tb.count)
@@ -270,7 +269,7 @@ public enum Comparator {
                 k += 1
                 list.append(Token(range: start..<k, isWord: true, isSpace: false))
             } else {
-                // Timers start at a digit or `n`, so only a word can run into one.
+                // Timers start at a digit or the `n` of `never`, so only a word can run into one.
                 let stop = next < timers.count ? timers[next].lowerBound : units.count
                 while k < units.count && k != stop
                         && !isSpace(units[k]) && !isPunctuation(units[k]) && !isInvisible(units[k]) {
@@ -354,16 +353,56 @@ public enum Comparator {
         return (unpaired + opened).sorted()
     }
 
-    /// Timers are found in the line as it is, the text `inlineChanges` scans too. The
-    /// sentinel they become survives the whitespace and case steps.
+    /// The text lines are compared by. Timers are masked last, so lines the other options
+    /// make equal stay equal: the scanner only knows lowercase units and single spaces.
     private static func normalize(_ line: String, _ options: DiffOptions) -> String {
         var s = line
-        if options.ignoreTimers { s = Timers.masked(s) }
         if options.ignoreWhitespace {
             s = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         }
         if options.ignoreCase { s = s.lowercased() }
+        if options.ignoreTimers { s = Timers.masked(s) }
         return s
+    }
+
+    /// The timers `normalize` masks, as UTF-16 ranges of the line itself. They are found
+    /// in the text with whitespace collapsed and case folded, as the options say, and
+    /// mapped back, so a highlight agrees with whether the lines compare equal.
+    private static func timers(in line: String, _ options: DiffOptions) -> [Range<Int>] {
+        guard options.ignoreTimers else { return [] }
+        guard options.ignoreWhitespace || options.ignoreCase else { return Timers.ranges(in: Array(line.utf16)) }
+        var units: [UInt16] = []
+        // Where in the line each unit came from.
+        var sources: [Range<Int>] = []
+        var offset = 0
+        var space: Range<Int>?
+        for character in line {
+            // By character, as `normalize` splits.
+            if options.ignoreWhitespace && character.isWhitespace {
+                let end = offset + character.utf16.count
+                space = (space?.lowerBound ?? offset)..<end
+                offset = end
+                continue
+            }
+            if let run = space, !units.isEmpty {
+                units.append(0x20)
+                sources.append(run)
+            }
+            space = nil
+            for scalar in character.unicodeScalars {
+                let source = offset..<offset + UTF16.width(scalar)
+                // Lowercasing can change a character's length.
+                let folded = options.ignoreCase ? scalar.properties.lowercaseMapping : String(scalar)
+                for unit in folded.utf16 {
+                    units.append(unit)
+                    sources.append(source)
+                }
+                offset = source.upperBound
+            }
+        }
+        return Timers.ranges(in: units).map {
+            sources[$0.lowerBound].lowerBound..<sources[$0.upperBound - 1].upperBound
+        }
     }
 
     private static func intern(
@@ -542,7 +581,7 @@ public enum Comparator {
     /// usually name what the line describes (a route's prefix, an ACL entry's action),
     /// so they survive edits to the rest of the line and to ACL sequence numbers.
     private static func leadingWords(_ line: String, _ count: Int, _ options: DiffOptions) -> Int {
-        var text = pairingText(line, options)
+        var text = normalize(line, options)
         return text.withUTF8 { bytes in
             func isSpace(_ k: Int) -> Bool { bytes[k] == 0x20 || bytes[k] == 0x09 }
             var hasher = Hasher()
@@ -631,15 +670,8 @@ public enum Comparator {
         return pairs.reversed()
     }
 
-    /// The text pairing compares: timers masked and case folded, as the options say.
-    private static func pairingText(_ line: String, _ options: DiffOptions) -> String {
-        var text = options.ignoreTimers ? Timers.masked(line) : line
-        if options.ignoreCase { text = text.lowercased() }
-        return text
-    }
-
     private static func bigrams(_ line: String, _ options: DiffOptions) -> [UInt32] {
-        let text = pairingText(line.trimmingCharacters(in: .whitespaces), options)
+        let text = normalize(line.trimmingCharacters(in: .whitespaces), options)
         let bytes = Array(text.utf8)
         if bytes.count < 2 { return bytes.map { UInt32($0) << 16 } }
         var grams = [UInt32]()
