@@ -2,6 +2,8 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var controllers: [CompareWindowController] = []
+    /// Quitting is waiting for answers about pasted text.
+    private var isReviewingPastes = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
@@ -23,6 +25,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Asks about pasted text that isn't saved: in its window when there is one, else once
+    /// for all of them, with the choice to go through them one by one.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isReviewingPastes else { return .terminateLater }
+        let unsaved = controllers.filter(\.hasUnsavedPaste)
+        guard !unsaved.isEmpty else { return .terminateNow }
+        if unsaved.count > 1 {
+            let alert = NSAlert()
+            alert.messageText = "\(unsaved.count) comparisons have pasted text that will be lost."
+            alert.informativeText = "Pasted text is only kept in its window until you save it."
+            alert.addButton(withTitle: "Review…")
+            alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: break
+            case .alertSecondButtonReturn: return .terminateNow
+            default: return .terminateCancel
+            }
+        }
+        isReviewingPastes = true
+        // The reply can't come before this method returns.
+        DispatchQueue.main.async { self.reviewPastes(in: unsaved[...]) }
+        return .terminateLater
+    }
+
+    /// Asks in each window in turn, then quits. Cancelling in one keeps the app open.
+    private func reviewPastes(in remaining: ArraySlice<CompareWindowController>) {
+        guard let controller = remaining.first else { return finishReview(quits: true) }
+        controller.confirmClose { closed in
+            if closed { self.reviewPastes(in: remaining.dropFirst()) } else { self.finishReview(quits: false) }
+        }
+    }
+
+    private func finishReview(quits: Bool) {
+        isReviewingPastes = false
+        NSApp.reply(toApplicationShouldTerminate: quits)
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { newComparison(nil) }

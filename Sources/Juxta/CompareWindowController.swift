@@ -113,6 +113,12 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
     /// Where each side shown from a `.juxta` file was loaded from, for exported pages.
     private var savedPaths: [Side: String] = [:]
     private var remembersOptions: Bool { openedSides.isEmpty }
+    /// Sides showing text pasted here that isn't in any file yet, so closing the window
+    /// would lose it. A pasted side opened from a `.juxta` file isn't one.
+    private var unsavedPastes: Set<Side> = [] {
+        didSet { window?.isDocumentEdited = hasUnsavedPaste }
+    }
+    var hasUnsavedPaste: Bool { !unsavedPastes.isEmpty }
     /// A save is writing; another waits until it's done.
     private var isSaving = false
 
@@ -365,6 +371,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
         let anchor = topLine()
         pendingLoads = loads(afterReplacing: [side])
         sideReplaced(side)
+        unsavedPastes.insert(side)
         presentation.setDocument(TextDocument(text: text, name: "Pasted Text"), for: side)
         documentsChanged(restoring: anchor)
     }
@@ -402,6 +409,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
     private func sideReplaced(_ side: Side) {
         editedSides.remove(side)
         openedSides.remove(side)
+        unsavedPastes.remove(side)
         savedPaths[side] = nil
         saved = nil
         savedURL = nil
@@ -468,17 +476,47 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
 
     @objc func saveComparison(_ sender: Any?) {
-        guard let window, let left = presentation.left, let right = presentation.right else { return }
+        saveComparison { _ in }
+    }
+
+    /// `completion` gets false when the panel is cancelled or the save fails, which an
+    /// alert has then said.
+    private func saveComparison(completion: @escaping (Bool) -> Void) {
+        guard let window, let left = presentation.left, let right = presentation.right else { return completion(false) }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [Self.comparisonType]
         panel.isExtensionHidden = false
         let fields = SaveFields(panel: panel, left: left.name, right: right.name, note: saved?.note ?? "")
         panel.accessoryView = fields.view
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url, let self else { return }
+            guard response == .OK, let url = panel.url, let self else { return completion(false) }
             self.write(to: url, leftName: fields.leftName, rightName: fields.rightName, note: fields.note) { error in
                 if let error { self.saveFailed(error) }
+                completion(error == nil)
             }
+        }
+    }
+
+    /// Saves pasted text that has nothing to be compared with yet as a plain text file,
+    /// since a saved comparison needs both sides.
+    private func saveText(of side: Side, completion: @escaping (Bool) -> Void) {
+        guard let window, let document = presentation.document(side) else { return completion(false) }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.allowsOtherFileTypes = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = document.name + ".txt"
+        let version = documentsVersion
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url, let self else { return completion(false) }
+            do {
+                try Data(document.savedText.utf8).write(to: url, options: .atomic)
+            } catch {
+                self.saveFailed(error, message: "The pasted text couldn't be saved")
+                return completion(false)
+            }
+            if version == self.documentsVersion { self.unsavedPastes.remove(side) }
+            completion(true)
         }
     }
 
@@ -575,6 +613,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
     private func didSave(_ saved: SavedComparison, to url: URL) {
         self.saved = saved
         savedURL = url
+        unsavedPastes.removeAll()
         snapshotSides = [.left: saved.left, .right: saved.right]
         savedPaths = Self.paths(saved)
         editedSides = Set([(Side.left, saved.left), (.right, saved.right)].filter { !$0.1.matchesDigest }.map(\.0))
@@ -585,7 +624,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
         updateSubtitle()
     }
 
-    private func saveFailed(_ error: Error) {
+    private func saveFailed(_ error: Error, message: String = "The comparison couldn't be saved") {
         guard let window else { return }
         let alert = NSAlert()
         switch error {
@@ -598,7 +637,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
                 if response == .alertFirstButtonReturn { self?.reloadDocuments(nil) }
             }
         default:
-            alert.messageText = "The comparison couldn't be saved"
+            alert.messageText = message
             alert.informativeText = error.localizedDescription
             alert.beginSheetModal(for: window)
         }
@@ -1116,6 +1155,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
         pendingLoads.removeAll()
         editedSides = Set(editedSides.map { $0 == .left ? .right : .left })
         openedSides = Set(openedSides.map { $0 == .left ? .right : .left })
+        unsavedPastes = Set(unsavedPastes.map { $0 == .left ? .right : .left })
         snapshotSides = Dictionary(uniqueKeysWithValues: snapshotSides.map { ($0 == .left ? .right : .left, $1) })
         savedPaths = Dictionary(uniqueKeysWithValues: savedPaths.map { ($0 == .left ? .right : .left, $1) })
         presentation.swapDocuments()
@@ -1212,6 +1252,66 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
     }
 
     // MARK: Window
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard hasUnsavedPaste else { return true }
+        confirmClose { _ in }
+        return false
+    }
+
+    /// Closes the window, first asking what to do with pasted text that isn't saved.
+    /// `completion` gets false when the window stays open.
+    func confirmClose(completion: @escaping (Bool) -> Void) {
+        guard let window else { return completion(true) }
+        func finish(_ closes: Bool) {
+            if closes { close() }
+            completion(closes)
+        }
+        guard hasUnsavedPaste else { return finish(true) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        // Something else is already being asked here.
+        guard window.attachedSheet == nil else {
+            NSSound.beep()
+            return completion(false)
+        }
+        // A load finishing behind the question could replace the text it's about.
+        if isLoading {
+            pendingLoads.removeAll()
+            updateSubtitle()
+        }
+        let alert = NSAlert()
+        alert.messageText = "This comparison has pasted text that will be lost."
+        alert.informativeText = "Pasted text is only kept in this window until you save it."
+        alert.addButton(withTitle: "Save Pasted Text…")
+        alert.addButton(withTitle: "Close").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return completion(true) }
+            switch response {
+            case .alertFirstButtonReturn:
+                // The save panel is a sheet too, so the alert has to be gone first.
+                alert.window.orderOut(nil)
+                self.savePastes { saved in finish(saved && !self.hasUnsavedPaste) }
+            case .alertSecondButtonReturn:
+                finish(true)
+            default:
+                finish(false)
+            }
+        }
+    }
+
+    /// With both sides filled, a saved comparison keeps the pasted text and what it was
+    /// compared with in one file.
+    private func savePastes(completion: @escaping (Bool) -> Void) {
+        if !hasEmptySide {
+            saveComparison(completion: completion)
+        } else if let side = unsavedPastes.first {
+            saveText(of: side, completion: completion)
+        } else {
+            completion(true)
+        }
+    }
 
     func windowWillClose(_ notification: Notification) {
         // Nothing still running may land in (or show its bar over) the closed window.

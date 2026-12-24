@@ -43,6 +43,7 @@ build settings, which the app and its Quick Look extension share, and in
   then the other. Once both sides are filled, ⌘V replaces the focused pane. Use ⌥⌘V to paste
   on the left or ⇧⌥⌘V to paste on the right. ⇧⌘N (File › New Comparison from Clipboard) starts
   a new window with the clipboard on the left, or opens the files if you copied them in Finder.
+  Closing a window or quitting asks first if it would lose pasted text you haven't saved.
 - **Navigate:** ⌥⌘↓ / ⌥⌘↑ (or `n` / `p`, `j` / `k` when a pane is focused), toolbar chevrons,
   or click anywhere in the change map on the right edge.
 - **Colors:** blue = modified line (changed characters highlighted), red = removed,
