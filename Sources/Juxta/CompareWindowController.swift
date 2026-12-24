@@ -489,12 +489,24 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
         let fields = SaveFields(panel: panel, left: left.name, right: right.name, note: saved?.note ?? "")
         panel.accessoryView = fields.view
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url, let self else { return completion(false) }
+            guard response == .OK, let url = Self.chosenURL(panel), let self else { return completion(false) }
             self.write(to: url, leftName: fields.leftName, rightName: fields.rightName, note: fields.note) { error in
                 if let error { self.saveFailed(error) }
                 completion(error == nil)
             }
         }
+    }
+
+    #if DEBUG
+    /// Where the debug steps save, whatever folder the panel shows.
+    static var debugSaveDirectory: URL?
+    #endif
+
+    private static func chosenURL(_ panel: NSSavePanel) -> URL? {
+        #if DEBUG
+        if let debugSaveDirectory { return debugSaveDirectory.appendingPathComponent(panel.nameFieldStringValue) }
+        #endif
+        return panel.url
     }
 
     /// Saves pasted text that has nothing to be compared with yet as a plain text file,
@@ -508,7 +520,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
         panel.nameFieldStringValue = document.name + ".txt"
         let version = documentsVersion
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url, let self else { return completion(false) }
+            guard response == .OK, let url = Self.chosenURL(panel), let self else { return completion(false) }
             do {
                 try Data(document.savedText.utf8).write(to: url, options: .atomic)
             } catch {

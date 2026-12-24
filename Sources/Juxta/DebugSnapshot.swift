@@ -146,8 +146,10 @@ enum DebugSnapshot {
     private static func press(_ index: Int) {
         guard let question else { return print("press: no alert") }
         if let panel = question as? NSSavePanel {
-            panel.directoryURL = FileManager.default.temporaryDirectory
-            print("press: saving", panel.nameFieldStringValue, "to", panel.url?.path ?? "no url")
+            // Setting the panel's folder once it's showing does nothing, and it opens in the
+            // last one used, so the save itself is sent to $TMPDIR.
+            CompareWindowController.debugSaveDirectory = FileManager.default.temporaryDirectory
+            print("press: saving", panel.nameFieldStringValue, "to $TMPDIR")
             // The panel's own Save button is in another process.
             panel.sheetParent?.endSheet(panel, returnCode: .OK)
             return
