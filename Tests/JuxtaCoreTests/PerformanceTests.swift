@@ -128,6 +128,39 @@ final class PerformanceTests: XCTestCase {
         assertRebuildsBothFiles(result, leftCount: left.count, rightCount: right.count)
     }
 
+    /// One line on each side is paired without the usual setup, but not past the text limit.
+    func testHugeSingleLinesAreNotPaired() {
+        let line = String(repeating: "a", count: 9 << 20)
+        let result = Comparator.compare([line + "1"], [line + "2"])
+        XCTAssertTrue(result.isApproximate)
+        XCTAssertEqual([result.changedLines, result.deletedLines, result.insertedLines], [0, 1, 1])
+        // Later regions still pair.
+        let after = Comparator.compare([line + "1", "!", " mtu 9000", " ip mtu 1500"],
+                                       [line + "2", "!", " mtu 9001", " ip mtu 1501"])
+        XCTAssertEqual([after.changedLines, after.deletedLines, after.insertedLines], [2, 1, 1])
+        // Running out of time doesn't matter for one ordinary line.
+        XCTAssertEqual(Comparator.compare([" mtu 9000"], [" mtu 9001"], timeLimit: 0).changedLines, 1)
+    }
+
+    /// A long block with every line changed goes a little over the usual size of the
+    /// pairing table, and still pairs.
+    func test50kChangedLinesPair() throws {
+        try requireFullRun()
+        let left = (0..<50_000).map { "a b \($0) x" }, right = (0..<50_000).map { "a b \($0) y" }
+        let result = Comparator.compare(left, right, timeLimit: 60)
+        XCTAssertFalse(result.isApproximate)
+        XCTAssertEqual(result.changedLines, 50_000)
+    }
+
+    /// A million lines on each side with nothing in common would need too big a table.
+    func testMillionUnlikeLinesAreNotPaired() throws {
+        try requireFullRun()
+        let left = [String](repeating: "", count: 1_000_000), right = [String](repeating: "x", count: 1_000_000)
+        let result = Comparator.compare(left, right, timeLimit: 60)
+        XCTAssertTrue(result.isApproximate)
+        XCTAssertEqual([result.changedLines, result.deletedLines, result.insertedLines], [0, 1_000_000, 1_000_000])
+    }
+
     func test60Routes20k() throws {
         let timed = try timeFixture("60", debug: 0.5, release: 0.25)
         XCTAssertEqual(timed.result.changedLines, 1000)

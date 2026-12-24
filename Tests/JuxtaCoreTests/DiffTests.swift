@@ -352,6 +352,23 @@ final class DiffTests: XCTestCase {
         XCTAssertEqual(lit("banner Hello world 1", "banner Hello\u{A0}world 2", options: spaces)?.right, ["2"])
     }
 
+    /// Whatever Ignore Whitespace compares as whitespace is never highlighted with it on.
+    func testHighlightsIgnoreAllWhitespace() {
+        let spaces = DiffOptions(ignoreWhitespace: true)
+        for space in ["\u{B}", "\u{C}", "\u{85}", "\u{A0}", "\u{1680}", "\u{2028}", "\u{2029}", "\u{205F}", " \u{C}\t"] {
+            let line = "foo\(space)bar same words", name = String(reflecting: space)
+            XCTAssertTrue(Comparator.compare([line], ["foo bar same words"], options: spaces).isIdentical, name)
+            XCTAssertNil(Comparator.inlineChanges(line, "foo bar same words", options: spaces), name)
+            XCTAssertEqual(lit(line + " 1", "foo bar same words 2", options: spaces)?.left, ["1"], name)
+            // Also when the lines have different shapes.
+            XCTAssertEqual(lit(space + line + " 1", "foo bar same words 2", options: spaces)?.left, ["1"], name)
+        }
+        // Otherwise only the space itself is.
+        XCTAssertEqual(lit("foo\u{205F}bar same words", "foo bar same words")?.left, ["\u{205F}"])
+        XCTAssertEqual(lit("foo\u{1680}bar same words", "foo bar same words")?.left, ["\u{1680}"])
+        XCTAssertEqual(lit("foo\u{C}bar same words", "foo bar same words")?.left, ["\u{C}"])
+    }
+
     func testMostlyDifferentLinesGetNoHighlights() {
         XCTAssertNil(Comparator.inlineChanges("ip route 1.2.3.4", "router bgp 65000 x"))
         XCTAssertEqual(lit("Authorized access only.",
@@ -472,6 +489,22 @@ final class DiffTests: XCTestCase {
         let plain = try TextDocument(fileData: Data([0xFF, 0xFE, 0x61, 0, 0x0A, 0]), name: "plain")
         XCTAssertEqual(plain.lines.map { Array($0.utf16) }, [[0x61]])
         XCTAssertEqual(Comparator.compare(little.lines, plain.lines).hunks.count, 1)
+    }
+
+    func testUTF32IsBinary() {
+        for bytes: [UInt8] in [[0xFF, 0xFE, 0, 0, 0x61, 0, 0, 0, 0x0A, 0, 0, 0],
+                               [0, 0, 0xFE, 0xFF, 0, 0, 0, 0x61, 0, 0, 0, 0x0A]] {
+            XCTAssertThrowsError(try TextDocument(fileData: Data(bytes), name: "utf32"))
+        }
+    }
+
+    /// A UTF-16 file cut short in the middle of a character still shows that it differs.
+    func testOddLastByteInUTF16() throws {
+        let whole: [UInt8] = [0xFF, 0xFE, 0x61, 0, 0x62, 0, 0x0A, 0]
+        let odd = try TextDocument(fileData: Data(whole + [0x5A]), name: "odd")
+        XCTAssertEqual(odd.lines, ["ab", "\u{FFFD}"])
+        XCTAssertEqual(try TextDocument(fileData: Data(whole), name: "whole").lines, ["ab"])
+        XCTAssertEqual(try TextDocument(fileData: Data([0xFE, 0xFF, 0, 0x61, 0]), name: "be").lines, ["a\u{FFFD}"])
     }
 
     func testLineSplitting() {

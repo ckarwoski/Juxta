@@ -11,7 +11,9 @@ import JuxtaCore
 /// like `select` does directly, and print what each pane would copy; `saveReopen` saves the
 /// comparison to $TMPDIR the way File › Save Comparison… does (JUXTA_NOTE sets the note) and
 /// replaces the window with one opened from that file; `reopenPaste` opens that file again
-/// and pastes on the left while it is still loading, then closes the old window;
+/// and pastes on the left while it is still loading, then closes the old window, and
+/// prints which sides the next paste could fill; `selectFiller` selects the left pane's
+/// first filler rows, and `loadBinary` loads a file on the right that can't be opened;
 /// `exportHTML` exports the page to $TMPDIR as File › Export as HTML… does (JUXTA_EXPORT_ALL=1
 /// for all lines, else 3 lines of context; JUXTA_EXPORT_PATHS=1 includes file paths);
 /// `JUXTA_HC=1` uses the Increase Contrast appearance (with JUXTA_DARK, the dark one);
@@ -74,6 +76,8 @@ enum DebugSnapshot {
         case "select": select(controller)
         case "selectall": controller.debugPanes[0].selectAll(nil)
         case "drag", "word", "worddrag", "line", "shift", "gutter": mouse(action, controller)
+        case "selectFiller": selectFiller(controller)
+        case "loadBinary": loadBinary(controller)
         case "saveReopen": saveReopen(controller)
         case "reopenPaste": reopenPaste(controller)
         case "exportHTML":
@@ -93,9 +97,11 @@ enum DebugSnapshot {
             if dumpsAccessibility {
                 print("announcement:", controller.lastAnnouncement ?? "none")
             }
-            if action == "select" || action == "selectall" || mouseActions.contains(action) {
+            if ["select", "selectall", "selectFiller", "loadBinary"].contains(action) || mouseActions.contains(action) {
+                let copyItem = NSMenuItem(title: "Copy", action: #selector(DiffPaneView.copy(_:)), keyEquivalent: "")
                 for (pane, side) in zip(controller.debugPanes, ["left", "right"]) {
-                    print("  \(side) copies:", pane.accessibilitySelectedText().map { String(reflecting: String($0.prefix(200))) } ?? "nothing")
+                    print("  \(side) copies:", pane.accessibilitySelectedText().map { String(reflecting: String($0.prefix(200))) } ?? "nothing",
+                          pane.validateMenuItem(copyItem) ? "" : "(Copy is disabled)")
                 }
             }
             capture(window, "\(prefix)-\(n).png")
@@ -115,6 +121,20 @@ enum DebugSnapshot {
                                            head: .init(row: rows.lowerBound + 2, offset: 9))
         panes[1].selection = TextSelection(rows: rows.lowerBound, to: rows.upperBound - 1, in: p.result,
                                            on: \.right, lines: right.lines)
+    }
+
+    private static func selectFiller(_ controller: CompareWindowController) {
+        let p = controller.presentation
+        guard let left = p.left, let first = p.result.rows.firstIndex(where: { $0.left < 0 }) else { return }
+        let last = p.result.rows[first...].firstIndex { $0.left >= 0 } ?? p.result.rows.count
+        controller.debugPanes[0].selection = TextSelection(rows: first, to: last - 1, in: p.result,
+                                                           on: \.left, lines: left.lines)
+    }
+
+    private static func loadBinary(_ controller: CompareWindowController) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Juxta loadBinary.bin")
+        try? Data([0x61, 0, 0, 0, 0x62]).write(to: url)
+        controller.load(url, into: .right)
     }
 
     private static func saveReopen(_ controller: CompareWindowController) {
@@ -141,6 +161,7 @@ enum DebugSnapshot {
         guard let opened = NSApp.windows.first(where: { !before.contains(ObjectIdentifier($0)) })?.windowController
                 as? CompareWindowController else { return }
         opened.paste("Pasted by reopenPaste\n", into: .left)
+        print("reopenPaste free sides:", opened.freeSides)
         controller.close()
     }
 

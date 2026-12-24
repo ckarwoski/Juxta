@@ -23,7 +23,8 @@ final class InvisiblesTests: XCTestCase {
     }
 
     func testUnusualSpaces() {
-        for scalar: Unicode.Scalar in ["\u{A0}", "\u{2000}", "\u{200A}", "\u{202F}", "\u{3000}"] {
+        for scalar: Unicode.Scalar in ["\u{A0}", "\u{1680}", "\u{2000}", "\u{200A}", "\u{202F}", "\u{205F}",
+                                       "\u{3000}"] {
             XCTAssertTrue(Invisibles.isUnusualSpace(scalar))
         }
         XCTAssertFalse(Invisibles.isUnusualSpace(" "))

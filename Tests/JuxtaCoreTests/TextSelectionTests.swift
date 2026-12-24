@@ -105,6 +105,27 @@ final class TextSelectionTests: XCTestCase {
         XCTAssertFalse(selection((3, 0), (3, 0)).wholeRows)
     }
 
+    func testHasTextAgreesWithText() {
+        // Only fillers, by rows or by characters, and a lone empty line have nothing to copy.
+        XCTAssertFalse(TextSelection(rows: 2, to: 2, in: result, on: \.left, lines: left)
+            .hasText(in: result, on: \.left, lines: left))
+        let fillers = DiffResult(rows: [DiffRow(left: 0, right: 0, kind: .same), DiffRow(left: -1, right: 1, kind: .inserted),
+                                        DiffRow(left: -1, right: 2, kind: .inserted)], hunks: [Hunk(rows: 1..<3)])
+        XCTAssertFalse(selection((1, 0), (2, 0)).hasText(in: fillers, on: \.left, lines: ["a"]))
+        XCTAssertTrue(selection((1, 0), (2, 1)).hasText(in: fillers, on: \.right, lines: ["a", "x", "y"]))
+        for (side, lines) in [(\DiffRow.left, left), (\DiffRow.right, right)] {
+            for first in result.rows.indices {
+                for last in result.rows.indices {
+                    for made in [TextSelection(rows: first, to: last, in: result, on: side, lines: lines),
+                                 selection((first, 0), (last, 0)), selection((first, 3), (last, 1))] {
+                        XCTAssertEqual(made.hasText(in: result, on: side, lines: lines),
+                                       !made.text(in: result, on: side, lines: lines).isEmpty, "\(made)")
+                    }
+                }
+            }
+        }
+    }
+
     func testSavedWholeRowsStayWholeRows() throws {
         let unaligned = Comparator.passthrough(leftCount: left.count, rightCount: right.count)
         let empty = TextSelection(rows: 3, to: 3, in: result, on: \.left, lines: left)

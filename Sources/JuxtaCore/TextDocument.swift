@@ -142,6 +142,8 @@ public struct TextDocument: Sendable {
     /// only appear in every other position (ASCII text stored as UTF-16).
     private static func utf16Encoding(of data: Data) -> (encoding: TextFormat.Encoding, bomLength: Int)? {
         let probe = [UInt8](data.prefix(8192))
+        // UTF-32 LE, whose mark starts with UTF-16's. It isn't read: its NULs make it binary.
+        if probe.starts(with: [0xFF, 0xFE, 0, 0]) { return nil }
         if probe.starts(with: [0xFF, 0xFE]) { return (.utf16LittleEndian, 2) }
         if probe.starts(with: [0xFE, 0xFF]) { return (.utf16BigEndian, 2) }
         guard probe.count >= 4 else { return nil }
@@ -153,15 +155,17 @@ public struct TextDocument: Sendable {
         return nil
     }
 
+    /// An odd last byte, as in a file that was cut short, becomes U+FFFD.
     private static func decodeUTF16(_ data: Data, bigEndian: Bool) -> String {
         var units = [UInt16]()
-        units.reserveCapacity(data.count / 2)
+        units.reserveCapacity(data.count / 2 + 1)
         var index = data.startIndex
         while index + 1 < data.endIndex {
             let a = UInt16(data[index]), b = UInt16(data[index + 1])
             units.append(bigEndian ? a << 8 | b : b << 8 | a)
             index += 2
         }
+        if index < data.endIndex { units.append(0xFFFD) }
         return String(decoding: units, as: UTF16.self)
     }
 

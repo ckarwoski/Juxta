@@ -79,6 +79,9 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
     /// The load each side is waiting for. Pasting into a side (or swapping) drops its
     /// entry, so a load that finishes later can't overwrite what the user did since.
     private var pendingLoads: [Side: Int] = [:] { didSet { busyChanged() } }
+    /// The last load of a saved comparison. It needs both sides, so replacing either one
+    /// drops it for both.
+    private var savedLoad: Int?
     /// Stops the running comparison's engine work once its result isn't wanted.
     private var cancellation: Cancellation?
     private(set) var isComparing = false { didSet { busyChanged() } }
@@ -288,8 +291,10 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
         guard left != nil || right != nil else { return }
         loadGeneration += 1
         let token = loadGeneration
-        if left != nil { pendingLoads[.left] = token }
-        if right != nil { pendingLoads[.right] = token }
+        let replaced = [left != nil ? Side.left : nil, right != nil ? .right : nil].compactMap { $0 }
+        var pending = loads(afterReplacing: replaced)
+        for side in replaced { pending[side] = token }
+        pendingLoads = pending
         busyChanged(restartingDelay: true)
         updateSubtitle()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -303,17 +308,20 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
                 guard !sides.isEmpty else { return }
                 let anchor = self.topLine()
                 var failures: [String] = []
+                var replacedAny = false
                 for (side, result) in [(Side.left, leftResult), (Side.right, rightResult)] where sides.contains(side) {
                     switch result {
                     case .success(let document)?:
                         self.sideReplaced(side)
                         self.presentation.setDocument(document, for: side)
+                        replacedAny = true
                     case .failure(let error)?:
                         failures.append("\(side == .left ? "Left" : "Right"): \(error.localizedDescription)")
                     case nil: break
                     }
                 }
-                self.documentsChanged(restoring: anchor)
+                // When every file failed, what is shown (and selected) stays as it is.
+                if replacedAny { self.documentsChanged(restoring: anchor) }
                 // Cleared after the comparison has started, so a visible bar stays up.
                 for side in sides { self.pendingLoads[side] = nil }
                 self.updateSubtitle()
@@ -331,6 +339,16 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
         load(left: side == .left ? url : nil, right: side == .right ? url : nil)
     }
 
+    /// What is still loading once `sides` are given something else.
+    private func loads(afterReplacing sides: [Side]) -> [Side: Int] {
+        var pending = pendingLoads
+        if let savedLoad, sides.contains(where: { pending[$0] == savedLoad }) {
+            pending = pending.filter { $0.value != savedLoad }
+        }
+        for side in sides { pending[side] = nil }
+        return pending
+    }
+
     private func handleDrop(_ urls: [URL], on side: Side) {
         // A saved comparison opens in its own window, never on one side of this one.
         let comparisons = urls.filter(Self.isSavedComparison)
@@ -345,7 +363,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
 
     private func setPastedText(_ text: String, on side: Side) {
         let anchor = topLine()
-        pendingLoads[side] = nil
+        pendingLoads = loads(afterReplacing: [side])
         sideReplaced(side)
         presentation.setDocument(TextDocument(text: text, name: "Pasted Text"), for: side)
         documentsChanged(restoring: anchor)
@@ -405,6 +423,7 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
     func open(savedAt url: URL) {
         loadGeneration += 1
         let token = loadGeneration
+        savedLoad = token
         pendingLoads = [.left: token, .right: token]
         busyChanged(restartingDelay: true)
         updateSubtitle()
@@ -416,15 +435,9 @@ final class CompareWindowController: NSWindowController, NSWindowDelegate, NSToo
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                // Half a saved comparison is never shown: pasting over a side drops it,
-                // and the other side stops waiting for it.
-                guard self.pendingLoads[.left] == token, self.pendingLoads[.right] == token else {
-                    for side in [Side.left, .right] where self.pendingLoads[side] == token {
-                        self.pendingLoads[side] = nil
-                    }
-                    self.updateSubtitle()
-                    return
-                }
+                // Half a saved comparison is never shown: replacing a side while it loads
+                // drops it for both (see `savedLoad`).
+                guard self.pendingLoads[.left] == token, self.pendingLoads[.right] == token else { return }
                 switch result {
                 case .success(let (saved, left, right)):
                     self.saved = saved

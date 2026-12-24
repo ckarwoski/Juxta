@@ -87,17 +87,36 @@ public struct TextSelection: Equatable, Sendable {
     /// filler rows are skipped and lines are joined with "\n". Taken from the lines,
     /// not the display string, so tabs and invisible characters copy as themselves.
     public func text(in result: DiffResult, on side: KeyPath<DiffRow, Int32>, lines: [String]) -> String {
-        let start = self.start, end = self.end
-        let rows = (start.row..<end.row + 1).clamped(to: result.rows.indices)
-        return rows.compactMap { row -> Substring? in
-            guard let line = Self.line(row, in: result, on: side, lines: lines) else { return nil }
-            if wholeRows { return line[...] }
-            let utf16 = line.utf16
-            let lower = row == start.row ? min(start.offset, utf16.count) : 0
-            let upper = row == end.row ? min(end.offset, utf16.count) : utf16.count
-            guard lower < upper else { return "" }
-            return line[utf16.index(utf16.startIndex, offsetBy: lower)..<utf16.index(utf16.startIndex, offsetBy: upper)]
-        }.joined(separator: "\n")
+        rows(in: result).compactMap { selectedPart(ofRow: $0, in: result, on: side, lines: lines) }.joined(separator: "\n")
+    }
+
+    /// Whether `text` would be anything but empty, without building it: false when only
+    /// filler rows, or nothing but one empty line, are selected.
+    public func hasText(in result: DiffResult, on side: KeyPath<DiffRow, Int32>, lines: [String]) -> Bool {
+        var foundLine = false
+        for row in rows(in: result) {
+            guard let part = selectedPart(ofRow: row, in: result, on: side, lines: lines) else { continue }
+            // A second line brings a line break with it.
+            if foundLine || !part.isEmpty { return true }
+            foundLine = true
+        }
+        return false
+    }
+
+    private func rows(in result: DiffResult) -> Range<Int> {
+        (start.row..<end.row + 1).clamped(to: result.rows.indices)
+    }
+
+    /// The selected part of the line in `row`, or nil on a filler row.
+    private func selectedPart(ofRow row: Int, in result: DiffResult, on side: KeyPath<DiffRow, Int32>,
+                              lines: [String]) -> Substring? {
+        guard let line = Self.line(row, in: result, on: side, lines: lines) else { return nil }
+        if wholeRows { return line[...] }
+        let start = self.start, end = self.end, utf16 = line.utf16
+        let lower = row == start.row ? min(start.offset, utf16.count) : 0
+        let upper = row == end.row ? min(end.offset, utf16.count) : utf16.count
+        guard lower < upper else { return "" }
+        return line[utf16.index(utf16.startIndex, offsetBy: lower)..<utf16.index(utf16.startIndex, offsetBy: upper)]
     }
 
     // MARK: Extending
