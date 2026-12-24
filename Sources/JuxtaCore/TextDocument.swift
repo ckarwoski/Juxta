@@ -182,9 +182,14 @@ public struct TextDocument: Sendable {
             guard let base = bytes.baseAddress else { return }
             let count = bytes.count
             var start = 0
-            if count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+            // Text decoded from UTF-16 has already lost its byte order mark, so a U+FEFF
+            // at its start is part of the text.
+            let mayHaveBOM = format == nil || format?.encoding == .utf8
+            if mayHaveBOM && count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
                 start = 3
                 format?.hasBOM = true
+                // The mark says the file is UTF-8, whatever invalid bytes follow.
+                sawValidNonASCII = true
             }
             func find(_ byte: UInt8, from: Int, to: Int) -> Int? {
                 guard from < to, let hit = memchr(base + from, Int32(byte), to - from) else { return nil }

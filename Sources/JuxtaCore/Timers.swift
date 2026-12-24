@@ -15,7 +15,8 @@ import Foundation
 /// Known gaps: bare-number timers (EIGRP hold, ARP age in minutes, Junos `Dead 34`,
 /// IS-IS holdtime) look like any other number and still show, as do counters; so do
 /// timers glued on with a colon (`Uptime:00:12:44`, syslog's `10:15:32.123:`), uppercase
-/// units and three-digit hours or units. Some things that aren't timers match: a large
+/// units (unless Ignore Case is on, which lowercases the line before it's scanned) and
+/// three-digit hours or units. Some things that aren't timers match: a large
 /// community with AS 1 (`1:10:20`) and times of day with seconds (`show clock`, Junos
 /// `start-time 08:00:00`). Times without seconds (`08:00 to 17:00`) don't.
 ///
